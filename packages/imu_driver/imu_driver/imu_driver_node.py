@@ -34,6 +34,9 @@ class IMUNode(ROS2Node):
     (the Duckiedrone's, for one) must not hold the IMU readings back.
     """
 
+    # sensor_msgs/Imu: element 0 of a covariance set to -1 means "this component is not measured"
+    NOT_MEASURED = -1.0
+
     def __init__(self):
         self._robot_name = get_robot_name()
         super().__init__("imu_node", namespace=f"/{self._robot_name}")
@@ -53,20 +56,28 @@ class IMUNode(ROS2Node):
             self.get_logger().error(f"Failed to decode an incoming IMU message: {e.message}")
             return
         msg = ROSImu(header=self._header_from_driver(imu.header))
+        # sensor_msgs/Imu marks a component the sensor does not measure with -1 in element 0
+        # of its covariance; all zeros would mean "measured, uncertainty unknown"
         if imu.linear_acceleration is not None:
             msg.linear_acceleration = Vector3(
                 x=float(imu.linear_acceleration.x),
                 y=float(imu.linear_acceleration.y),
                 z=float(imu.linear_acceleration.z),
             )
+            self._copy_covariance(imu.linear_acceleration_covariance, msg.linear_acceleration_covariance)
+        else:
+            msg.linear_acceleration_covariance[0] = self.NOT_MEASURED
         if imu.angular_velocity is not None:
             msg.angular_velocity = Vector3(
                 x=float(imu.angular_velocity.x),
                 y=float(imu.angular_velocity.y),
                 z=float(imu.angular_velocity.z),
             )
-        self._copy_covariance(imu.linear_acceleration_covariance, msg.linear_acceleration_covariance)
-        self._copy_covariance(imu.angular_velocity_covariance, msg.angular_velocity_covariance)
+            self._copy_covariance(imu.angular_velocity_covariance, msg.angular_velocity_covariance)
+        else:
+            msg.angular_velocity_covariance[0] = self.NOT_MEASURED
+        # ~/raw never carries an orientation
+        msg.orientation_covariance[0] = self.NOT_MEASURED
         self._pub_raw.publish(msg)
         if imu.orientation is not None:
             msg.orientation = Quaternion(
@@ -75,6 +86,7 @@ class IMUNode(ROS2Node):
                 y=float(imu.orientation.y),
                 z=float(imu.orientation.z),
             )
+            msg.orientation_covariance[0] = 0.0
             self._copy_covariance(imu.orientation_covariance, msg.orientation_covariance)
             self._pub_data.publish(msg)
 
@@ -133,21 +145,35 @@ class IMUNode(ROS2Node):
         self.get_logger().info(f"Waiting for the IMU driver on '{path}'...")
         queue = await (switchboard / "sensor" / "imu" / self._imu_name / queue_name).until_ready()
         self.get_logger().info(f"Bridging '{path}'.")
+        # a patient subscription reconnects when the driver restarts
         await queue.configure(ContextConfig(patient=True)).subscribe(callback)
-        await self.join()
 
     async def worker(self):
+        """Keep both bridges up until ROS shuts down, even when a queue never shows up.
+
+        Waiting on the bridges themselves would hang the shutdown whenever one of them is
+        still inside until_ready(), which is the normal state for a driver without a
+        temperature queue.
+        """
+        bridges = [
+            asyncio.ensure_future(self._bridge("all", self._publish_imu)),
+            asyncio.ensure_future(self._bridge("temperature", self._publish_temperature)),
+        ]
         try:
-            await asyncio.gather(
-                self._bridge("all", self._publish_imu),
-                self._bridge("temperature", self._publish_temperature),
-            )
+            while rclpy.ok():
+                for bridge in bridges:
+                    if bridge.done():
+                        # surfaces a failure to reach the driver; a finished bridge keeps its subscription
+                        bridge.result()
+                await asyncio.sleep(0.5)
         except Exception as e:
             self.get_logger().error(f"Failed to navigate the IMU context: {e}")
-
-    async def join(self):
-        while rclpy.ok():
-            await asyncio.sleep(1)
+        finally:
+            pending = [bridge for bridge in bridges if not bridge.done()]
+            for bridge in pending:
+                bridge.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
 
     def spin(self):
         executor = SingleThreadedExecutor()

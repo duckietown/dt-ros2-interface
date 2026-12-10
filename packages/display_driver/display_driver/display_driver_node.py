@@ -47,7 +47,30 @@ class DisplayDriverNode(Node):
                 "Display driver not reachable yet, dropping a fragment.", throttle_duration_sec=5.0
             )
             return
-        raw: RawData = DisplayFragments(
+        try:
+            raw: RawData = self._to_rawdata(msg)
+        except ValueError as e:
+            # the driver's message types validate their fields (pydantic), e.g. the image
+            # encoding must be one it can render; a bad fragment is dropped, not fatal
+            self.get_logger().warning(
+                f"Dropping a fragment the display driver cannot take: {e}", throttle_duration_sec=5.0
+            )
+            return
+        # schedule the message for publishing on the asyncio loop
+        asyncio.run_coroutine_threadsafe(self._publish(raw), self._loop)
+
+    async def _publish(self, raw: RawData):
+        # awaited here so that a failed DTPS request is logged instead of vanishing in a future nobody reads
+        try:
+            await self._fragments.publish(raw)
+        except Exception as e:
+            self.get_logger().error(
+                f"Failed to send a fragment to the display driver: {e}", throttle_duration_sec=5.0
+            )
+
+    @staticmethod
+    def _to_rawdata(msg: DisplayFragmentMsg) -> RawData:
+        return DisplayFragments(
             fragments=[
                 DisplayFragment(
                     name=msg.id,
@@ -72,8 +95,6 @@ class DisplayDriverNode(Node):
                 )
             ]
         ).to_rawdata()
-        # schedule the message for publishing on the asyncio loop
-        asyncio.run_coroutine_threadsafe(self._fragments.publish(raw), self._loop)
 
     async def worker(self):
         try:

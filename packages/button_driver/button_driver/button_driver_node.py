@@ -10,6 +10,7 @@ from rclpy.node import Node as ROS2Node
 
 from dt_robot_utils import get_robot_name
 from dtps import context
+from dtps.ergo_ui import ContextConfig
 from dtps_http import RawData
 from duckietown_messages.sensors.button_event import ButtonEvent
 from duckietown_messages.utils.exceptions import DataDecodingError
@@ -42,22 +43,30 @@ class ButtonDriverNode(ROS2Node):
             return
         self._pub.publish(ROSButtonEvent(event=int(event.type)))
 
+    async def _bridge(self):
+        switchboard = (await context("switchboard")).navigate(self._robot_name)
+        path = f"sensor/power_button/{self._button_name}/event"
+        self.get_logger().info(f"Waiting for the button driver on '{path}'...")
+        queue = await (switchboard / "sensor" / "power_button" / self._button_name / "event").until_ready()
+        self.get_logger().info(f"Bridging '{path}'.")
+        # a patient subscription reconnects when the driver restarts; a plain one goes quiet for good
+        await queue.configure(ContextConfig(patient=True)).subscribe(self.publish)
+
     async def worker(self):
+        """Keep the bridge up until ROS shuts down, even when the driver never shows up."""
+        bridge = asyncio.ensure_future(self._bridge())
         try:
-            switchboard = (await context("switchboard")).navigate(self._robot_name)
-            path = f"sensor/power_button/{self._button_name}/event"
-            self.get_logger().info(f"Waiting for the button driver on '{path}'...")
-            queue = await (switchboard / "sensor" / "power_button" / self._button_name / "event").until_ready()
-            self.get_logger().info(f"Bridging '{path}'.")
-            await queue.subscribe(self.publish)
+            while rclpy.ok():
+                if bridge.done():
+                    # surfaces a failure to reach the driver; a finished bridge just keeps its subscription
+                    bridge.result()
+                await asyncio.sleep(0.5)
         except Exception as e:
             self.get_logger().error(f"Failed to navigate the button context: {e}")
-            return
-        await self.join()
-
-    async def join(self):
-        while rclpy.ok():
-            await asyncio.sleep(1)
+        finally:
+            if not bridge.done():
+                bridge.cancel()
+                await asyncio.gather(bridge, return_exceptions=True)
 
     def spin(self):
         executor = SingleThreadedExecutor()
