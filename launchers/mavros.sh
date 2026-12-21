@@ -20,8 +20,22 @@ else
   FCU_URL=${FCU_URL:-"serial:///dev/ttyACM0:921600"}
 fi
 MAVROS_CONFIG=${MAVROS_CONFIG:-"${DT_PROJECT_PATH}/assets/mavros/px4_config.yaml"}
-# Bridge the real ToF topic onto what the distance_sensor plugin expects (see px4_config.yaml).
+# Send the bottom ToF reading to the FC as a height source (distance_sensor plugin, mavros_extras).
+# The plugin subscribes to the topic named by its config key. MAVROS >= 2.15 ignores
+# command-line remaps (-r) in plugin nodes, so the key is the robot's ToF topic itself.
 TOF_RANGE_TOPIC=${TOF_RANGE_TOPIC:-"/${HOSTNAME}/bottom_tof_driver_node/range"}
+TOF_PARAMS=$(mktemp --suffix=.yaml)
+cat > "${TOF_PARAMS}" <<EOF
+/mavros/distance_sensor:
+  ros__parameters:
+    config: |
+      ${TOF_RANGE_TOPIC}:
+        subscriber: true
+        id: 0
+        orientation: PITCH_270
+        horizontal_fov_ratio: 1.0
+        vertical_fov_ratio: 1.0
+EOF
 
 # PX4 echoes our ToF data back out, which spams a harmless error in the mavros log.
 # Tell it to stop (MAV_CMD 511). This doesn't persist on the FC, so redo it every launch,
@@ -40,8 +54,8 @@ TOF_RANGE_TOPIC=${TOF_RANGE_TOPIC:-"/${HOSTNAME}/bottom_tof_driver_node/range"}
 
 dt-exec ros2 run mavros mavros_node --ros-args \
     -p "fcu_url:=${FCU_URL}" \
-    -r "/mavros/bottom_tof:=${TOF_RANGE_TOPIC}" \
-    --params-file "${MAVROS_CONFIG}"
+    --params-file "${MAVROS_CONFIG}" \
+    --params-file "${TOF_PARAMS}"
 
 # wait for app to end
 dt-launchfile-join

@@ -13,17 +13,6 @@
   ros__parameters:
     thrust_scaling: 1.0         # PX4 expects normalized [0,1] thrust (no scaling)
 
-# Send the bottom ToF reading to the FC as a height source (from mavros_extras).
-/**/distance_sensor:
-  ros__parameters:
-    config: |
-      bottom_tof:
-        subscriber: true          # we send data to the FC, not read from it
-        id: 0
-        orientation: PITCH_270    # sensor faces straight down
-        horizontal_fov_ratio: 1.0
-        vertical_fov_ratio: 1.0
-
 # Only load the plugins we actually use, so mavros_extras doesn't flood the serial link.
 /mavros:
   ros__parameters:
