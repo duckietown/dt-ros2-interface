@@ -33,7 +33,6 @@
       - command
       - ftp
       - global_position
-      - home_position
       - imu
       - local_position
       - manual_control
